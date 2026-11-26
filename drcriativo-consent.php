@@ -3,7 +3,7 @@
  * Plugin Name:       Dr. Criativo Consent
  * Plugin URI:        https://opt.drcriativo.com.br/
  * Description:       Banner de consentimento de cookies com bloqueio real de tags, Consent Mode v2 e registro da prova. Cores, textos e lista de cookies vêm do painel — aqui só entra o identificador do site.
- * Version:           1.9.2
+ * Version:           1.9.3
  * Requires at least: 5.6
  * Requires PHP:      7.4
  * Author:            Dr. Criativo
@@ -43,7 +43,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-define('DRCC_VERSAO',     '1.9.2');
+define('DRCC_VERSAO',     '1.9.3');
 define('DRCC_PLATAFORMA', 'https://opt.drcriativo.com.br');
 define('DRCC_ARQUIVO',    __FILE__);
 
@@ -188,7 +188,17 @@ final class DRCC_Tag
             return;
         }
 
-        wp_print_scripts(['drcc-consent']);
+        /*
+         * NÃO usar wp_print_scripts(): ele dispara a ação global 'wp_print_scripts'
+         * antes de imprimir. Como este hook roda em wp_head -9999 — antes do
+         * wp_enqueue_scripts — a ação dispara cedo demais. Quem escuta nela para
+         * localizar dados (o WooCommerce localiza woocommerce_params e
+         * wc_checkout_params ali) faz a localização com a fila ainda vazia, e
+         * como did_action() já fica 1, nunca repete: o checkout quebra com
+         * "woocommerce_params is not defined" e o cupom não abre.
+         * do_items() imprime só o nosso handle, sem disparar a ação.
+         */
+        wp_scripts()->do_items(['drcc-consent']);
     }
 
     /**

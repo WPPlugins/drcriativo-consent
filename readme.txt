@@ -2,9 +2,9 @@
 Contributors: drcriativo
 Tags: cookies, lgpd, consent, gdpr, consent mode
 Requires at least: 5.6
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.9.2
+Stable tag: 1.9.3
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -120,6 +120,8 @@ in plain text. No name, e-mail, order or form data is ever sent.
 
 == Changelog ==
 
+= 1.9.3 =
+* Fixed a regression introduced in 1.9.2 that broke the WooCommerce checkout. The notice script was printed with wp_print_scripts() inside wp_head at -9999, which fired the global wp_print_scripts action before wp_enqueue_scripts. WooCommerce uses that action to localize woocommerce_params and wc_checkout_params; they were no longer printed ("woocommerce_params is not defined") and the checkout coupon form stopped opening. The tag is now printed with wp_scripts()->do_items(), without firing the action.
 = 1.9.2 =
 * The notice script is now loaded with wp_enqueue_script, printed early so it still runs before tracking tags; its attributes come from script_loader_tag.
 * The settings screen CSS and JavaScript use wp_add_inline_style() and wp_add_inline_script().

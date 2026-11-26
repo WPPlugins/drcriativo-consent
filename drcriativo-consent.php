@@ -3,13 +3,14 @@
  * Plugin Name:       Dr. Criativo Consent
  * Plugin URI:        https://opt.drcriativo.com.br/
  * Description:       Banner de consentimento de cookies com bloqueio real de tags, Consent Mode v2 e registro da prova. Cores, textos e lista de cookies vêm do painel — aqui só entra o identificador do site.
- * Version:           1.9.3
+ * Version:           1.9.4
  * Requires at least: 5.6
  * Requires PHP:      7.4
  * Author:            Dr. Criativo
  * Author URI:        https://drcriativo.com.br/
  * License:           GPL-2.0-or-later
  * License URI:       https://www.gnu.org/licenses/gpl-2.0.html
+ * Update URI:        https://opt.drcriativo.com.br/
  * Text Domain:       drcriativo-consent
  *
  * ---------------------------------------------------------------------------
@@ -43,7 +44,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-define('DRCC_VERSAO',     '1.9.3');
+define('DRCC_VERSAO',     '1.9.4');
 define('DRCC_PLATAFORMA', 'https://opt.drcriativo.com.br');
 define('DRCC_ARQUIVO',    __FILE__);
 
@@ -173,7 +174,7 @@ final class DRCC_Tag
 
         wp_register_script(
             'drcc-consent',
-            DRCC_PLATAFORMA . '/c/' . rawurlencode(self::slug()) . '.js',
+            DRCC_PLATAFORMA . '/c/' . rawurlencode(self::slug() !== '' ? self::slug() : 'avulso') . '.js',
             [],
             null,
             false
@@ -307,7 +308,14 @@ final class DRCC_Tag
     /** Deve imprimir a tag nesta requisição? */
     public static function ativo(): bool
     {
-        if (is_admin() || self::slug() === '') {
+        /*
+         * Sem identificador a tag continua saindo, apontando para o avulso:
+         * quem acabou de instalar vê o aviso funcionando na hora, sem criar
+         * conta. Quem quiser o painel e a prova de consentimento se cadastra
+         * depois — pedir cadastro antes de entregar valor é o que fazia a
+         * pessoa desinstalar sem nunca ter visto o banner.
+         */
+        if (is_admin()) {
             return false;
         }
 
@@ -901,6 +909,152 @@ final class DRCC_Documento
     }
 }
 
+/**
+ * Atualização automática pelo painel da Dr. Criativo.
+ *
+ * ---------------------------------------------------------------------------
+ * Plugin fora do repositório oficial não se atualiza sozinho: o WordPress só
+ * pergunta ao wordpress.org. Estes filtros ensinam o WordPress a perguntar
+ * também à plataforma, pelo mesmo caminho — a atualização aparece em
+ * Painel > Atualizações e na lista de plugins, com "Ver detalhes".
+ *
+ * Atualização automática ligada por padrão para este plugin. Ele é só a
+ * casca da tag; o que muda nele são correções de compatibilidade (cache,
+ * construtor de páginas), e cliente que não atualiza fica justamente com o
+ * problema que a correção resolvia. O dono do site ainda pode desligar em
+ * Plugins > "Desativar atualizações automáticas".
+ *
+ * O cabeçalho "Update URI" impede que o wordpress.org ofereça um plugin de
+ * mesmo nome no lugar deste. Na versão publicada no repositório oficial, o
+ * gerador remove este bloco inteiro — lá quem atualiza é o próprio
+ * wordpress.org.
+ * ---------------------------------------------------------------------------
+ */
+final class DRCC_Atualizacao
+{
+    private const CACHE = 'drcc_atualizacao';
+
+    public static function init(): void
+    {
+        add_filter('pre_set_site_transient_update_plugins', [self::class, 'verificar']);
+        add_filter('plugins_api', [self::class, 'detalhes'], 10, 3);
+        add_filter('auto_update_plugin', [self::class, 'automatica'], 10, 2);
+        add_action('upgrader_process_complete', static function (): void {
+            delete_transient(self::CACHE);
+        }, 10, 0);
+    }
+
+    private static function arquivo(): string
+    {
+        return plugin_basename(DRCC_ARQUIVO);
+    }
+
+    /** Pergunta à plataforma (com cache de 12 h; falha fica 1 h sem insistir). */
+    public static function consultar(bool $forcar = false): ?array
+    {
+        $slug = DRCC_Tag::slug();
+        if ($slug === '') {
+            return null;
+        }
+        $cache = get_transient(self::CACHE);
+        if (!$forcar && is_array($cache)) {
+            return empty($cache['version']) ? null : $cache;
+        }
+
+        $url = add_query_arg([
+            's'  => rawurlencode($slug),
+            'v'  => DRCC_VERSAO,
+            'wp' => get_bloginfo('version'),
+        ], DRCC_PLATAFORMA . '/api/plugin.php');
+
+        $resposta = wp_remote_get($url, ['timeout' => 8]);
+        $dados    = is_wp_error($resposta) || wp_remote_retrieve_response_code($resposta) !== 200
+            ? null
+            : json_decode((string) wp_remote_retrieve_body($resposta), true);
+
+        if (!is_array($dados) || empty($dados['version']) || empty($dados['package'])
+            || strpos((string) $dados['package'], DRCC_PLATAFORMA . '/') !== 0) {
+            set_transient(self::CACHE, ['falhou' => time()], HOUR_IN_SECONDS);
+            return null;
+        }
+
+        set_transient(self::CACHE, $dados, 12 * HOUR_IN_SECONDS);
+        return $dados;
+    }
+
+    private static function item(array $dados): object
+    {
+        return (object) [
+            'id'           => DRCC_PLATAFORMA . '/drcriativo-consent',
+            'slug'         => 'drcriativo-consent',
+            'plugin'       => self::arquivo(),
+            'new_version'  => (string) $dados['version'],
+            'url'          => (string) ($dados['homepage'] ?? DRCC_PLATAFORMA),
+            'package'      => (string) $dados['package'],
+            'requires'     => (string) ($dados['requires'] ?? '5.6'),
+            'requires_php' => (string) ($dados['requires_php'] ?? '7.4'),
+            'icons'        => [],
+            'banners'      => [],
+        ];
+    }
+
+    /** @param mixed $transient */
+    public static function verificar($transient)
+    {
+        if (!is_object($transient) || empty($transient->checked)) {
+            return $transient;
+        }
+        $dados = self::consultar();
+        if ($dados === null) {
+            return $transient;
+        }
+        $item = self::item($dados);
+        if (version_compare((string) $dados['version'], DRCC_VERSAO, '>')) {
+            $transient->response[self::arquivo()] = $item;
+        } else {
+            unset($transient->response[self::arquivo()]);
+            $transient->no_update[self::arquivo()] = $item;   // habilita o botão de atualização automática
+        }
+        return $transient;
+    }
+
+    /** Janela "Ver detalhes" da atualização. */
+    public static function detalhes($resultado, $acao, $args)
+    {
+        if ($acao !== 'plugin_information' || !isset($args->slug) || $args->slug !== 'drcriativo-consent') {
+            return $resultado;
+        }
+        $dados = self::consultar();
+        if ($dados === null) {
+            return $resultado;
+        }
+        return (object) [
+            'name'          => 'Dr. Criativo Consent',
+            'slug'          => 'drcriativo-consent',
+            'version'       => (string) $dados['version'],
+            'author'        => '<a href="https://drcriativo.com.br/">Dr. Criativo</a>',
+            'homepage'      => (string) ($dados['homepage'] ?? DRCC_PLATAFORMA),
+            'requires'      => (string) ($dados['requires'] ?? '5.6'),
+            'requires_php'  => (string) ($dados['requires_php'] ?? '7.4'),
+            'download_link' => (string) $dados['package'],
+            'sections'      => [
+                'description' => 'Banner de consentimento de cookies com bloqueio real de tags, Consent Mode v2 '
+                               . 'e registro da prova do consentimento. Cores, textos e lista de cookies vêm do '
+                               . 'painel da Dr. Criativo.',
+                'changelog'   => (string) ($dados['changelog_html'] ?? ''),
+            ],
+        ];
+    }
+
+    /** @param mixed $atualizar */
+    public static function automatica($atualizar, $item)
+    {
+        if (is_object($item) && isset($item->plugin) && $item->plugin === self::arquivo()) {
+            return true;
+        }
+        return $atualizar;
+    }
+}
 
 DRCC_Tag::init();
 DRCC_Embeds::init();
@@ -910,6 +1064,7 @@ DRCC_Documento::init();
 register_activation_hook(__FILE__, static function (): void {
     add_option('drcc_paginas', '1', '', false);   // só grava se ainda não existir
 });
+DRCC_Atualizacao::init();
 
 if (is_admin()) {
     require_once plugin_dir_path(__FILE__) . 'admin.php';

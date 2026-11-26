@@ -4,7 +4,7 @@ Tags: cookies, lgpd, consent, gdpr, consent mode
 Requires at least: 5.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.9.3
+Stable tag: 1.9.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -119,6 +119,12 @@ in plain text. No name, e-mail, order or form data is ever sent.
 3. The plugin screen: it checks by itself whether the notice loads before the tracking tags, and says so in plain language.
 
 == Changelog ==
+
+= 1.9.4 =
+* The notice now works immediately after installation. A site with no identifier yet gets the banner with neutral wording and colours, without storing consent records — so the plugin blocks tracking tags from the very first request instead of showing nothing until an account exists.
+* New notice in the WordPress admin (dashboard and Plugins screen) explaining that the banner is already live and inviting the site owner to the free account, which unlocks colours, wording, the cookie list and the proof-of-consent record.
+* New "Find my site automatically" button: the plugin asks the service for the identifier of this domain, so there is nothing to copy from the dashboard.
+* The sign-up link now carries utm_source=plugin, so installs that reach the sign-up form can be measured.
 
 = 1.9.3 =
 * Fixed a regression introduced in 1.9.2 that broke the WooCommerce checkout. The notice script was printed with wp_print_scripts() inside wp_head at -9999, which fired the global wp_print_scripts action before wp_enqueue_scripts. WooCommerce uses that action to localize woocommerce_params and wc_checkout_params; they were no longer printed ("woocommerce_params is not defined") and the checkout coupon form stopped opening. The tag is now printed with wp_scripts()->do_items(), without firing the action.

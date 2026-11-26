@@ -31,8 +31,12 @@ final class DRCC_Admin
             [self::class, 'linkConfiguracao']
         );
 
-        // Aviso no topo do wp-admin quando falta configurar.
+        // Aviso no topo do wp-admin enquanto a conta não existir.
         add_action('admin_notices', [self::class, 'avisoTopo']);
+
+        // "Buscar meu site": descobre o identificador pelo domínio, sem o
+        // usuário ter de copiar nada do painel.
+        add_action('admin_init', [self::class, 'buscarSlug']);
 
         // CSS e JS das nossas telas: enfileirados, como manda o repositório.
         add_action('admin_enqueue_scripts', [self::class, 'enfileirarPainel']);
@@ -310,11 +314,83 @@ JS;
         if (DRCC_Tag::slug() !== '' || !current_user_can('manage_options')) {
             return;
         }
-        $url = admin_url('admin.php?page=drcriativo-consent');
-        echo '<div class="notice notice-warning"><p><strong>Dr. Criativo Consent:</strong> '
-           . 'falta informar o identificador do site. Enquanto isso, nenhum banner é '
-           . 'exibido e nenhum cookie é bloqueado. '
-           . '<a href="' . esc_url($url) . '">Configurar agora</a>.</p></div>';
+        $tela = function_exists('get_current_screen') ? (get_current_screen()->id ?? '') : '';
+        if (!in_array($tela, ['dashboard', 'plugins', 'toplevel_page_drcriativo-consent'], true)) {
+            return;
+        }
+
+        $url   = admin_url('admin.php?page=drcriativo-consent');
+        $criar = self::urlCadastro();
+
+        echo '<div class="notice notice-success"><p><strong>Dr. Criativo Consent: o aviso já está no ar.</strong> '
+           . 'Nesta versão gratuita ele usa textos padrão e não guarda a prova de consentimento. '
+           . 'Criando a conta (grátis, 1 site) você escolhe as cores, os textos e a lista de cookies, '
+           . 'e passa a ter o registro de cada escolha. '
+           . '<a class="button button-primary" style="margin-left:8px" href="' . esc_url($criar) . '" target="_blank" rel="noopener">Criar conta grátis</a> '
+           . '<a class="button" style="margin-left:4px" href="' . esc_url($url) . '">Já tenho conta</a>'
+           . '</p></div>';
+    }
+
+    /**
+     * Endereço do cadastro com o domínio e o nome do site já preenchidos.
+     *
+     * O UTM não é enfeite: sem ele não dá para saber quantos dos que baixaram o
+     * plugin chegaram a abrir o cadastro. Foi assim que o funil ficou no escuro
+     * por um mês.
+     */
+    public static function urlCadastro(): string
+    {
+        $host = preg_replace('~^www\.~', '', (string) (wp_parse_url(home_url(), PHP_URL_HOST) ?: ''));
+
+        return DRCC_PLATAFORMA . '/cadastro/free?' . http_build_query([
+            'dominio'      => $host,
+            'empresa'      => get_bloginfo('name'),
+            'utm_source'   => 'plugin',
+            'utm_medium'   => 'painel-wp',
+            'utm_campaign' => 'primeiros-passos',
+        ]);
+    }
+
+    /**
+     * "Buscar meu site": pergunta à plataforma qual é o identificador deste
+     * domínio e salva sozinho — sem o usuário ter de copiar do painel.
+     */
+    public static function buscarSlug(): void
+    {
+        if (empty($_GET['drcc_buscar']) || !current_user_can('manage_options')) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- ação de leitura, nonce conferido abaixo
+            return;
+        }
+        check_admin_referer('drcc_buscar');
+
+        $host = preg_replace('~^www\.~', '', (string) (wp_parse_url(home_url(), PHP_URL_HOST) ?: ''));
+        $url  = DRCC_PLATAFORMA . '/api/plugin.php?' . http_build_query([
+            'acao'    => 'descobrir',
+            'dominio' => $host,
+        ]);
+
+        $r = wp_remote_get($url, [
+            'timeout'    => 12,
+            'sslverify'  => false,
+            'user-agent' => 'DrCriativoConsent/' . DRCC_VERSAO,
+        ]);
+
+        $destino = admin_url('admin.php?page=drcriativo-consent');
+        $slug    = '';
+
+        if (!is_wp_error($r) && (int) wp_remote_retrieve_response_code($r) === 200) {
+            $j = json_decode((string) wp_remote_retrieve_body($r), true);
+            $slug = isset($j['slug']) ? (string) $j['slug'] : '';
+        }
+
+        if ($slug !== '' && preg_match('/^[a-z0-9][a-z0-9-]{1,62}$/', $slug)) {
+            update_option('drcc_slug', $slug);
+            $destino = add_query_arg('drcc_encontrado', '1', $destino);
+        } else {
+            $destino = add_query_arg('drcc_naoencontrado', '1', $destino);
+        }
+
+        wp_safe_redirect($destino);
+        exit;
     }
 
     /* ---------------------------------------------------------------- *
@@ -481,10 +557,13 @@ JS;
     {
         $host  = wp_parse_url(home_url(), PHP_URL_HOST) ?: '';
         $nome  = get_bloginfo('name');
-        $criar = DRCC_PLATAFORMA . '/cadastro/free?' . http_build_query([
-            'dominio' => preg_replace('~^www\.~', '', (string) $host),
-            'empresa' => $nome,
-        ]);
+        $criar = self::urlCadastro();
+        $buscar = wp_nonce_url(
+            admin_url('admin.php?page=drcriativo-consent&drcc_buscar=1'),
+            'drcc_buscar'
+        );
+        $encontrado     = !empty($_GET['drcc_encontrado']);      // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- só escolhe a mensagem
+        $naoEncontrado  = !empty($_GET['drcc_naoencontrado']);   // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- só escolhe a mensagem
         ?>
         <div class="wrap drcc-tela">
           <div class="drcc-boasvindas">
@@ -521,14 +600,23 @@ JS;
             <div class="drcc-passo">
               <span class="drcc-num">2</span>
               <div>
-                <h2>Colar o identificador do site</h2>
-                <p>No painel da plataforma, em <strong>Meus sites</strong>, cada site tem um
-                   identificador curto (por exemplo <code>minhaloja</code>). Cole aqui e salve.</p>
+                <h2>Conectar o site</h2>
+                <?php if ($encontrado): ?>
+                  <div class="notice notice-success inline"><p>Site encontrado: o identificador foi salvo sozinho. 🎉</p></div>
+                <?php elseif ($naoEncontrado): ?>
+                  <div class="notice notice-warning inline"><p>Não achei um site com o domínio <code><?php echo esc_html($host) ?></code> na sua conta. Confira se ele já está em <strong>Meus sites</strong> no painel — ou cole o identificador abaixo.</p></div>
+                <?php endif; ?>
+                <p>Se você já criou a conta, o plugin descobre o identificador sozinho —
+                   não precisa copiar nada do painel.</p>
+                <p>
+                  <a class="button button-primary" href="<?php echo esc_url($buscar) ?>">Buscar meu site automaticamente</a>
+                </p>
+                <p class="description">Ou, se preferir, cole o identificador curto (por exemplo <code>minhaloja</code>):</p>
                 <form method="post" action="options.php">
                   <?php settings_fields('drcc'); ?>
                   <input type="text" name="drcc_slug" value="" class="regular-text code"
-                         placeholder="identificador do site" autocomplete="off" required>
-                  <?php submit_button('Salvar e continuar', 'primary', 'submit', false); ?>
+                         placeholder="identificador do site" autocomplete="off">
+                  <?php submit_button('Salvar e continuar', 'secondary', 'submit', false); ?>
                 </form>
               </div>
             </div>
